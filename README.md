@@ -192,37 +192,51 @@ Library ini dipakai buat proses signing RSA langsung di browser (JavaScript tida
 
 ```html
 <script>
-    let qzCertificate = null;
-    let qzPrivateKey = null;
+        let qzCertificate = null;
+        let qzPrivateKey = null;
+        let qzCertReady = false;
 
-    // Load certificate & private key sekali di awal
-    Promise.all([
-        fetch("{{ asset('qz-tray/digital-certificate.txt') }}").then(res => res.text()),
-        fetch("{{ asset('qz-tray/private-key.pem') }}").then(res => res.text())
-    ]).then(([cert, key]) => {
-        qzCertificate = cert;
-        qzPrivateKey = key;
-    });
+        // Versi/timestamp unik tiap page load, biar selalu fetch file terbaru (bypass cache browser)
+        const qzCertVersion = Date.now();
 
-    qz.security.setCertificatePromise(function(resolve, reject) {
-        resolve(qzCertificate);
-    });
+        // Load certificate & private key sekali di awal
+        Promise.all([
+            fetch(`/qz-tray/digital-certificate.txt?v=${qzCertVersion}`).then(res => {
+                if (!res.ok) throw new Error(`Gagal load digital-certificate.txt (status ${res.status})`);
+                return res.text();
+            }),
+            fetch(`/qz-tray/private-key.pem?v=${qzCertVersion}`).then(res => {
+                if (!res.ok) throw new Error(`Gagal load private-key.pem (status ${res.status})`);
+                return res.text();
+            })
+        ]).then(([cert, key]) => {
+            qzCertificate = cert;
+            qzPrivateKey = key;
+            qzCertReady = true;
 
-    qz.security.setSignatureAlgorithm("SHA512"); // default QZ Tray
+            qz.security.setCertificatePromise(function(resolve, reject) {
+                resolve(qzCertificate);
+            });
 
-    qz.security.setSignaturePromise(function(toSign) {
-        return function(resolve, reject) {
-            try {
-                const sig = new KJUR.crypto.Signature({ alg: "SHA512withRSA" });
-                sig.init(qzPrivateKey);
-                sig.updateString(toSign);
-                const hex = sig.sign();
-                resolve(stob64(hextorstr(hex)));
-            } catch (err) {
-                reject(err);
-            }
-        };
-    });
+            qz.security.setSignatureAlgorithm("SHA512"); // default QZ Tray
+
+            qz.security.setSignaturePromise(function(toSign) {
+                return function(resolve, reject) {
+                    try {
+                        const sig = new KJUR.crypto.Signature({ alg: "SHA512withRSA" });
+                        sig.init(qzPrivateKey);
+                        sig.updateString(toSign);
+                        const hex = sig.sign();
+                        resolve(stob64(hextorstr(hex)));
+                    } catch (err) {
+                        console.error('QZ Tray signing error:', err);
+                        reject(err);
+                    }
+                };
+            });
+        }).catch((err) => {
+            console.error('QZ Tray certificate/key load error, fallback ke mode default (popup):', err);
+        });
 </script>
 ```
 
@@ -232,9 +246,8 @@ Karena fetch di atas async, tambahkan pengecekan di awal handler tombol print (c
 
 ```javascript
 $(document).on('click', '.btnDirectPrint', function () {
-    if (!qzCertificate || !qzPrivateKey) {
-        ToastMessage('Sertifikat belum siap, coba lagi sebentar..', 'error');
-        return;
+    if (!qzCertReady) {
+        console.warn('QZ Tray certificate belum siap / gagal load — lanjut print dengan mode default (mungkin muncul popup Allow/Block).');
     }
 
     // ... lanjut kode qz.websocket.connect(), qz.printers.getDefault(), qz.print(), dst
@@ -242,7 +255,7 @@ $(document).on('click', '.btnDirectPrint', function () {
 });
 ```
 
-Urutan loadnya: script certificate/signing (poin 3) harus dimuat **sebelum** script yang manggil `qz.websocket.connect()` — taruh di block terpisah di atas script print QZ Tray kamu.
+Urutan loadnya: script certificate/signing (poin 3) harus dimuat **sebelum** script yang manggil `qz.websocket.connect()` — taruh di block terpisah di atas script print QZ Tray kamu. Tutorial lengkapnya silahkan lihat di https://qz.io/docs/getting-started
 
 ### Kalau nanti mau upgrade ke server-side signing (lebih aman)
 
