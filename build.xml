@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<project name="qz" default="distribute" basedir=".">
+    <property file="ant/project.properties"/>
+    <import file="ant/javafx.xml"/>
+    <import file="ant/signing.xml"/>
+    <import file="ant/apple/installer.xml"/>
+    <import file="ant/linux/installer.xml"/>
+    <import file="ant/windows/installer.xml"/>
+
+    <target name="distribute" depends="init,clean,download-javafx,build-jar,override-authcert,include-assets,whitelist-certs">
+        <antcall target="tidy-javafx-dist"/>
+        <echo level="info">Process complete</echo>
+    </target>
+
+    <target name="init">
+        <condition property="codesign.windows" value="true">
+            <and>
+                <isset property="target.platform.windows"/>
+                <isset property="signing.tsaurl"/>
+            </and>
+        </condition>
+        <condition property="codesign.linux" value="true">
+            <and>
+                <isset property="target.platform.linux"/>
+                <isset property="signing.tsaurl"/>
+            </and>
+        </condition>
+        <condition property="codesign.mac" value="true">
+            <and>
+                <isset property="target.platform.mac"/>
+                <isset property="signing.tsaurl"/>
+            </and>
+        </condition>
+
+        <echo message="Building ${project.filename} using JDK ${ant.java.version}"/>
+    </target>
+
+    <target name="clean" depends="init">
+        <delete dir="${out.dir}"/>
+    </target>
+
+    <target name="compile-socket" depends="init">
+        <mkdir dir="${build.dir}/${project.filename}"/>
+
+        <!-- find the pdfbox jar -->
+        <path id="pdfbox.found">
+            <first>
+                <fileset dir="lib/printing/">
+                    <include name="pdfbox*.jar"/>
+                </fileset>
+            </first>
+        </path>
+        <pathconvert property="pdfbox.path" refid="pdfbox.found"/>
+
+        <javac destdir="${build.dir}/${project.filename}" source="${javac.source}" target="${javac.target}" includeantruntime="false" encoding="UTF-8">
+            <src path="${src.dir}"/>
+            <classpath>
+                <!-- prefer bouncycastle from pdfbox over simplersa -->
+                <path id="plugin.override">
+                    <pathelement path="${pdfbox.path}"/>
+                </path>
+                <fileset dir="lib">
+                    <include name="**/*.jar"/>
+                </fileset>
+                <fileset dir="${java.home}">
+                    <include name="**/*.jar"/>
+                </fileset>
+            </classpath>
+            <compilerarg value="-Xlint:-options"/>
+        </javac>
+
+        <!-- Include non-class files from src in build directory -->
+        <copy todir="${build.dir}/${project.filename}">
+            <fileset dir="${src.dir}" excludes="**/*.java"/>
+        </copy>
+
+        <copy todir="${dist.dir}">
+            <fileset file="LICENSE.txt"/>
+        </copy>
+    </target>
+
+    <target name="build-jar" depends="compile-socket">
+        <!-- Apple: Extract, sign, repackage all nested native libs for notarization -->
+        <antcall target="apple-installer.codesign-jars"/>
+
+        <echo level="info">Building Jar for Socket use</echo>
+        <mkdir dir="${sign.lib.dir}"/>
+        <jar compress="${jar.compress}" index="${jar.index}" destfile="${dist.dir}/${project.filename}.jar" duplicate="preserve">
+            <fileset dir="${build.dir}/${project.filename}"/>
+            <zipgroupfileset dir="${sign.lib.dir}" includes="**/*.jar" erroronmissingdir="false"/>
+            <zipgroupfileset dir="lib">
+                <include name="**/*.jar"/>
+                <exclude name="**/jfxrt.jar"/>
+                <exclude name="**/jssc-*.jar" if="codesign.mac"/>
+            </zipgroupfileset>
+            <manifest>
+                <attribute name="Application-Name" value="${project.name}"/>
+                <attribute name="Main-Class" value="qz.ws.PrintSocketServer"/>
+                <attribute name="Permissions" value="all-permissions"/>
+            </manifest>
+        </jar>
+
+        <antcall target="sign-jar">
+            <param name="sign.jar.file" value="${dist.dir}/${project.filename}.jar"/>
+        </antcall>
+    </target>
+
+    <!-- install override.crt for "community" branded builds -->
+    <target name="override-authcert" if="authcert.use">
+        <echo level="info">Bundling with manual cert for signing auth: ${authcert.use}</echo>
+        <!-- See also: Constants.OVERRIDE_CERT -->
+        <property description="suppress-property-warning" name="authcert.use" value="override.crt"/>
+        <copy file="${authcert.use}" tofile="${dist.dir}/override.crt" overwrite="true"/>
+    </target>
+
+    <!-- install certs to "whitelist" directory for whitelabel builds -->
+    <target name="whitelist-certs" depends="include-assets" if="whitelist.use">
+        <echo level="info">Copying certificate(s) to dist/whitelist: ${whitelist.use}</echo>
+        <!-- See also: Constants.WHITELIST_CERT_DIR -->
+
+        <mkdir dir="${dist.dir}/whitelist"/>
+        <property description="suppress property warning" name="whitelist.use" value=""/>
+        <copy file="${whitelist.use}" todir="${dist.dir}/whitelist" overwrite="true"/>
+    </target>
+
+    <target name="include-assets" depends="init" unless="dist.minimal">
+        <echo level="info">Copying resource files to output</echo>
+
+        <!-- Create the demo folder -->
+        <copy todir="${dist.dir}/demo">
+            <fileset file="sample.html"/>
+            <fileset dir="${basedir}" includes="css/**"/>
+            <fileset dir="${basedir}" includes="fonts/**"/>
+            <fileset dir="${basedir}" includes="js/**/*.js"/>
+            <fileset dir="${basedir}" includes="assets/**">
+                <exclude name="**/branding/"/>
+            </fileset>
+        </copy>
+    </target>
+
+    <target name="nsis" depends="nsis-preflight,distribute,build-exe"/>
+    <target name="pkgbuild" depends="pkgbuild-preflight,distribute,build-pkg"/>
+    <target name="makeself" depends="makeself-preflight,distribute,build-run"/>
+</project>
