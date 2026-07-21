@@ -1,12 +1,12 @@
 # Panduan: Compile QZ Tray 2.1.1 dengan Self-Signed Certificate (Hilangkan Popup Permanen)
 
-Tujuan: install QZ Tray versi 2.1.1 hasil compile sendiri, dengan sertifikat sendiri, supaya popup "Allow/Block" saat print tidak muncul lagi — permanen, tanpa bayar. File installer (.exe) hasil build bisa di install di PC lain dengan cert yang sudah di generate.
+Tujuan: install QZ Tray versi 2.1.1 hasil compile sendiri, dengan sertifikat sendiri, supaya popup "Allow/Block" saat print tidak muncul lagi — permanen, tanpa bayar.
 
 ---
 
 ## Prasyarat
 
-Untuk membuild ulang Qz-Tray versi community, Install dulu di komputer Windows kamu:
+Install dulu di komputer Windows kamu:
 
 | Tool | Versi | Link |
 |---|---|---|
@@ -113,7 +113,7 @@ Ini kunci utama supaya popup hilang permanen. Jalankan di folder terpisah (misal
 mkdir C:\qz-cert
 cd C:\qz-cert
 
-openssl req -x509 -newkey rsa:2048 -keyout private-key.pem -out digital-certificate.txt -days 36500 -nodes -subj "/CN=Free Personal Print/O=Personal/C=ID"
+openssl req -x509 -newkey rsa:2048 -keyout private-key.pem -out digital-certificate.txt -days 36500 -nodes -subj "/CN=Ali Personal Print/O=Personal/C=ID"
 ```
 
 Penjelasan:
@@ -152,61 +152,102 @@ Proses ini akan:
 Kalau sukses, installer akan muncul di:
 
 ```
-tray\out\qz-tray-2.1.1.exe
+tray\out\qz-tray-community-2.1.1.exe
 ```
 
 ---
 
-## Langkah 4 — Install QZ Tray hasil compile
+## Langkah 4 — Install QZ Tray hasil compile & Selesai
 
-1. Jalankan `qz-tray-2.1.1.exe` yang baru dibuat, install seperti biasa (Next-Next-Finish)
+1. Jalankan `qz-tray-community-2.1.1.exe` yang baru dibuat, install seperti biasa (Next-Next-Finish)
 2. Pastikan opsi **"Automatically start"** dicentang biar jalan otomatis saat Windows nyala
 3. QZ Tray akan muncul di system tray (pojok kanan bawah)
+4. Cara pakai dan tutorial lengkap bisa di lihat di https://qz.io/docs/getting-started
 
 ---
 
-## Langkah 5 — Setup signing di web app (online via domain, cert di public folder)
+## Langkah 5 — Contoh setup signing di web app
 
-Web app kamu online (bukan localhost) tetap bisa connect ke QZ Tray yang jalan di komputer user — karena QZ Tray selalu diakses lewat `localhost`, bukan lewat domain publik.
+Sampai Langkah 4, semua yang kita kerjakan ada di **komputer lokal** (compile QZ Tray, generate certificate). Mulai Langkah 5 ini, kita pindah konteks ke **sisi web app** — website yang nantinya dibuka user dan menekan tombol "Print".
 
-Untuk kebutuhan personal/cepat, certificate dan private key ditaruh langsung di **public folder** web app, diambil client-side. Ini lebih simpel daripada bikin endpoint backend, tapi private key jadi bisa dilihat siapa saja yang akses situsnya (untuk dipakai personal/internal risikonya kecil — kalau nanti banyak user, sebaiknya pindah ke backend supaya private key tidak ter-expose).
+QZ Tray butuh dua hal dari web app supaya bisa print **tanpa popup**:
+1. **Certificate** (`digital-certificate.txt`) — dikirim ke QZ Tray sebagai bukti identitas
+2. **Signature** — bukti bahwa request print ini benar-benar berasal dari pemegang certificate, dihasilkan dari `private-key.pem`
 
-### 1. Upload certificate & private key
+Supaya browser (JavaScript) bisa membaca kedua file itu, file-nya harus bisa diakses lewat URL — makanya ditaruh di **folder publik/static** dari web server kamu. Nama foldernya beda-beda tergantung stack:
+
+| Stack | Folder publik biasanya di |
+|---|---|
+| Laravel | `public/` |
+| Plain HTML/Nginx/Apache | `htdocs/`, `www/`, atau document root server |
+| Node.js (Express) | folder yang di-serve lewat `express.static()` |
+| React/Vue (build) | `public/` (Create React App/Vite) |
+
+Jadi kalau domain kamu `https://example.com` dan file ditaruh di `public/qz-tray/digital-certificate.txt`, file itu bisa diakses browser lewat `https://example.com/qz-tray/digital-certificate.txt`.
+
+> ⚠️ **Ini pendekatan "cepat untuk personal/testing"**, bukan yang paling aman. Karena `private-key.pem` ikut bisa diakses lewat URL publik, siapapun yang tahu URL-nya bisa mengambil private key itu. Untuk pemakaian pribadi/internal risikonya kecil, tapi kalau nanti dipakai banyak orang, pindahkan proses signing ke backend (lihat catatan di akhir langkah ini).
+
+### 5.1 Upload certificate & private key ke folder publik
 
 ```
 public/qz-tray/digital-certificate.txt
 public/qz-tray/private-key.pem
 ```
 
-(certificate & key ini yang sama persis dengan yang dipakai saat compile di Langkah 3, `-Dauthcert.use=...`)
+(file ini yang sama persis dengan yang di-generate di Langkah 2, dan dipakai saat compile di Langkah 3 lewat `-Dauthcert.use=...`)
 
-### 2. Tambahkan library `jsrsasign`
+### 5.2 Tambahkan library `jsrsasign`
 
-Library ini dipakai buat proses signing RSA langsung di browser (JavaScript tidak punya built-in RSA signing).
+JavaScript tidak punya built-in RSA signing, jadi kita pakai library `jsrsasign` untuk proses signing di browser:
 
 ```html
 <script src="https://cdn.jsdelivr.net/npm/jsrsasign@11.1.0/lib/jsrsasign-all-min.js"></script>
 ```
 
-### 3. Setup certificate + signing (taruh sebelum script print QZ Tray kamu)
+### 5.3 Contoh lengkap — halaman HTML standalone
+
+Berikut contoh file HTML lengkap yang bisa langsung dites — meng-connect ke QZ Tray, ambil printer default, dan print tanpa popup. Sesuaikan path `qz-tray/qz-tray.js` dan `qz-tray/digital-certificate.txt` dengan lokasi file kamu:
 
 ```html
-<script>
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>QZ Tray Test</title>
+</head>
+<body>
+    <button id="btnPrint">Print Test</button>
+    <pre id="log"></pre>
+
+    <!-- 1. Library signing RSA -->
+    <script src="https://cdn.jsdelivr.net/npm/jsrsasign@11.1.0/lib/jsrsasign-all-min.js"></script>
+
+    <!-- 2. QZ Tray client library (download dari https://github.com/qzind/tray/tree/master/js) -->
+    <script src="qz-tray/qz-tray.js"></script>
+
+    <script>
+        const logEl = document.getElementById('log');
+        function log(msg) {
+            console.log(msg);
+            logEl.textContent += msg + "\n";
+        }
+
         let qzCertificate = null;
         let qzPrivateKey = null;
         let qzCertReady = false;
 
-        // Versi/timestamp unik tiap page load, biar selalu fetch file terbaru (bypass cache browser)
+        // Timestamp unik supaya browser selalu ambil file terbaru, bukan versi cache
         const qzCertVersion = Date.now();
 
-        // Load certificate & private key sekali di awal
         Promise.all([
-            fetch(`/qz-tray/digital-certificate.txt?v=${qzCertVersion}`).then(res => {
-                if (!res.ok) throw new Error(`Gagal load digital-certificate.txt (status ${res.status})`);
+            // Sesuaikan lokasi directory digital-certificate.txt
+            fetch(`qz-tray/digital-certificate.txt?v=${qzCertVersion}`).then(res => {
+                if (!res.ok) throw new Error(`Failed to load digital-certificate.txt (status ${res.status})`);
                 return res.text();
             }),
-            fetch(`/qz-tray/private-key.pem?v=${qzCertVersion}`).then(res => {
-                if (!res.ok) throw new Error(`Gagal load private-key.pem (status ${res.status})`);
+            // Sesuaikan lokasi directory private-key.pem
+            fetch(`qz-tray/private-key.pem?v=${qzCertVersion}`).then(res => {
+                if (!res.ok) throw new Error(`Failed to load private-key.pem (status ${res.status})`);
                 return res.text();
             })
         ]).then(([cert, key]) => {
@@ -234,45 +275,72 @@ Library ini dipakai buat proses signing RSA langsung di browser (JavaScript tida
                     }
                 };
             });
+
+            log('Certificate & private key loaded.');
         }).catch((err) => {
-            console.error('QZ Tray certificate/key load error, fallback ke mode default (popup):', err);
+            // Cert/key gagal di-load — jangan blokir apa-apa, cukup log.
+            // QZ Tray akan fallback ke mode default (popup Allow/Block akan muncul).
+            console.error('QZ Tray certificate/key load error, fallback to default mode:', err);
+            log('Certificate load failed, will fallback to popup mode: ' + err.message);
         });
-</script>
+
+        // Fungsi untuk handle print button
+        document.getElementById('btnPrint').addEventListener('click', function () {
+            if (!qzCertReady) {
+                console.warn('Certificate not ready yet — continuing anyway (popup may appear).');
+            }
+
+            (qz.websocket.isActive() ? Promise.resolve() : qz.websocket.connect())
+                .then(() => qz.printers.getDefault())
+                .then((printer) => {
+                    if (!printer) throw new Error('No default printer found.');
+                    log('Using printer: ' + printer);
+
+                    const config = qz.configs.create(printer);
+                    const data = [{
+                        type: 'pixel',
+                        format: 'html',
+                        flavor: 'plain',
+                        data: '<h1>Hello from QZ Tray</h1><p>Test print, no popup.</p>',
+                    }];
+
+                    return qz.print(config, data);
+                })
+                .then(() => log('Print sent successfully.'))
+                .catch((err) => {
+                    console.error(err);
+                    log('Error: ' + err);
+                });
+        });
+    </script>
+</body>
+</html>
 ```
 
-### 4. Pastikan certificate sudah siap sebelum connect/print
+### 5.4 Poin penting soal urutan loading
 
-Karena fetch di atas async, tambahkan pengecekan di awal handler tombol print (contoh di javascript) :
+- Script certificate/signing harus di-load **sebelum** tombol print ditekan — karena proses fetch certificate itu **async** (butuh waktu), pastikan ada pengecekan seperti `qzCertReady` di atas
+- Kalau certificate gagal di-load (misal file belum ke-upload, atau salah path), kode di atas **tidak memblokir** print — dia cuma `console.error` dan lanjut ke mode default QZ Tray (artinya popup Allow/Block akan muncul, tapi print tetap bisa jalan setelah user klik Allow)
 
-```javascript
-$(document).on('click', '.btnDirectPrint', function () {
-    if (!qzCertReady) {
-        console.warn('QZ Tray certificate belum siap / gagal load — lanjut print dengan mode default (mungkin muncul popup Allow/Block).');
-    }
+### 5.5 Upgrade ke server-side signing (lebih aman, untuk skala lebih besar)
 
-    // ... lanjut kode qz.websocket.connect(), qz.printers.getDefault(), qz.print(), dst
-    // seperti biasa, tidak ada perubahan di bagian ini
-});
-```
-
-Urutan loadnya: script certificate/signing (poin 3) harus dimuat **sebelum** script yang manggil `qz.websocket.connect()` — taruh di block terpisah di atas script print QZ Tray kamu. Tutorial lengkapnya silahkan lihat di https://qz.io/docs/getting-started
-
-### Kalau nanti mau upgrade ke server-side signing (lebih aman)
-
-Private key tidak lagi ditaruh di public folder, tapi disimpan di `storage/app/qz/` dan proses sign dilakukan lewat route backend, baru certificate/signature-nya yang di-fetch dari frontend. Settingannya cukup ganti bagian `setCertificatePromise` dan `setSignaturePromise` supaya fetch ke endpoint backend, bukan langsung baca file.
+Kalau nanti web app ini dipakai banyak orang (bukan cuma personal), pola yang lebih aman:
+- `private-key.pem` **tidak** ditaruh di public folder — simpan di server, di luar jangkauan akses langsung via URL
+- Buat 2 endpoint backend: satu untuk mengembalikan isi certificate (`GET /qz-certificate`), satu untuk melakukan signing (`POST /qz-sign`, menerima string `toSign`, mengembalikan hasil signature memakai `private-key.pem` yang tersimpan di server)
+- Di frontend, `setCertificatePromise` dan `setSignaturePromise` tinggal diarahkan `fetch()` ke dua endpoint itu, bukan langsung baca file `.pem`
 
 ---
 
-## Langkah 5b — Kenapa domain online tetap bisa connect ke QZ Tray lokal
+## Langkah 6 — Kenapa domain online tetap bisa connect ke QZ Tray lokal
 
-- Browser buka web app di `https://domainkamu.com`
+- Browser membuka web app di `https://example.com`
 - JavaScript di halaman itu connect ke QZ Tray yang jalan di komputer yang sama, lewat `localhost:8181` (HTTP) atau `localhost:8182` (HTTPS/WSS)
-- Domain web app dan lokasi QZ Tray **tidak perlu sama** — QZ Tray selalu diakses via `localhost`
-- Kalau web app pakai HTTPS, browser modern **block koneksi ke `ws://localhost` yang tidak terenkripsi** (mixed content) — wajib pakai `wss://localhost:8182`
+- Domain web app dan lokasi QZ Tray **tidak perlu sama** — QZ Tray selalu diakses via `localhost`, bukan lewat domain publik manapun
+- Kalau web app pakai HTTPS, browser modern **memblokir koneksi ke `ws://localhost` yang tidak terenkripsi** (mixed content) — wajib pakai `wss://localhost:8182`
 
 ---
 
-## Langkah 6 — Trust sertifikat HTTPS localhost (kalau pakai WSS)
+## Langkah 7 — Trust sertifikat HTTPS localhost (kalau pakai WSS)
 
 Kalau browser masih warning soal koneksi `localhost:8182` yang tidak dipercaya:
 
@@ -281,17 +349,13 @@ Kalau browser masih warning soal koneksi `localhost:8182` yang tidak dipercaya:
 3. Install ke **Windows Certificate Store**: klik kanan file → **Install Certificate** → **Local Machine** → **Trusted Root Certification Authorities**
 4. Restart browser
 
-## Source
-Source code QZ Tray di folder `tray/` diambil dari:
-https://github.com/qzind/tray, tag `v2.1.1`
-
 ---
 
 ## Checklist akhir
 
 - [ ] `java -version` menunjukkan AdoptOpenJDK 11 HotSpot
 - [ ] Compile berhasil tanpa error JavaFX
-- [ ] Installer custom (`qz-tray-2.1.1.exe`) berhasil dibuat & diinstall
+- [ ] Installer custom (`qz-tray-community-2.1.1.exe`) berhasil dibuat & diinstall
 - [ ] `private-key.pem` & `digital-certificate.txt` sudah diupload ke `public/qz-tray/`
 - [ ] Library `jsrsasign` sudah di-load sebelum script signing
 - [ ] Web app connect ke QZ Tray tanpa popup Allow/Block muncul
@@ -300,6 +364,7 @@ https://github.com/qzind/tray, tag `v2.1.1`
 ---
 
 ## Troubleshooting umum
+
 
 | Masalah | Penyebab | Solusi |
 |---|---|---|
